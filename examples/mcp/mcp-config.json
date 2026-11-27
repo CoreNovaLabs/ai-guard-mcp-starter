@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "corenova-ai-guard": {
+      "type": "http",
+      "url": "https://guard.corenovacloud.com/mcp"
+    }
+  }
+}
