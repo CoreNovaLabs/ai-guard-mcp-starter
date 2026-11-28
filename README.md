@@ -5,6 +5,9 @@ Drop-in client examples for integrating **CoreNova AI Guard** (deterministic `<1
 - **Amazon Bedrock / LangGraph / Python** (`POST /v1/guard`)
 - **Node.js / TypeScript** (`POST /v1/redact`, `/v1/inspect`, `/v1/guard`)
 
+## 55-Second Live Walkthrough (YouTube)
+- Watch on YouTube: https://www.youtube.com/watch?v=WA8yOvRoPyg
+
 ## Live Zero-Retention Sandbox
 - Endpoint: `https://guard.corenovacloud.com`
 - OpenAPI 3.1 Spec: `https://guard.corenovacloud.com/openapi.json`
