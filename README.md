@@ -5,13 +5,15 @@ Drop-in client examples for integrating **CoreNova AI Guard** (deterministic `<1
 - **Amazon Bedrock / LangGraph / Python** (`POST /v1/guard`)
 - **Node.js / TypeScript** (`POST /v1/redact`, `/v1/inspect`, `/v1/guard`)
 
-## 55-Second Live Walkthrough (YouTube)
-- Watch on YouTube: https://www.youtube.com/watch?v=WA8yOvRoPyg
+## 1080p Walkthroughs (YouTube)
+- Serverless SaaS + Remote MCP (`PUBLIC` on AWS Marketplace): https://www.youtube.com/watch?v=oRVg40SB7fQ
+- Quick Architecture Demo: https://www.youtube.com/watch?v=WA8yOvRoPyg
 
-## Live Zero-Retention Sandbox
-- Endpoint: `https://guard.corenovacloud.com`
+## Live Zero-Retention Sandbox (No Signup)
+- Interactive Browser Sandbox: `https://guard.corenovacloud.com`
 - OpenAPI 3.1 Spec: `https://guard.corenovacloud.com/openapi.json`
 - Health: `https://guard.corenovacloud.com/health`
+- AWS Marketplace Registration (`/register`): `https://guard.corenovacloud.com/register`
 
 ## Quick Test (`curl`)
 ```bash
@@ -32,8 +34,10 @@ curl -s https://guard.corenovacloud.com/v1/guard \
 }
 ```
 
-## Enterprise Private VPC Deployment (AWS Marketplace)
-Need 100% air-gapped VPC execution on **Amazon EKS, ECS, or Bedrock AgentCore** with consolidated AWS billing?
+## Serverless SaaS & Private VPC Deployment (AWS Marketplace)
+Both deployment models are **`PUBLIC`** on AWS Marketplace with consolidated AWS invoicing:
+- **Serverless SaaS + Remote MCP** (`Starter $29/mo`, `Team $99/mo`, `Business $299/mo`) — zero infrastructure, instant API key provisioning via `/register`.
+- **Air-Gapped VPC Container** (`$99/mo` or `$899/yr`) — 100% private execution on **Amazon EKS, ECS, or Bedrock AgentCore**.
 - Product Catalog: https://www.corenovacloud.com/en/products/
 - AWS Marketplace Seller Portfolio: https://aws.amazon.com/marketplace/seller-profile?id=seller-kbf3ztbtbdc5o
 - Enterprise Support: `support@corenovacloud.com`
