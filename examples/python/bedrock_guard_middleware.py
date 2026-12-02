@@ -8,7 +8,10 @@ API_KEY = os.getenv("CORENOVA_API_KEY", "")
 
 
 def guard_prompt(text: str) -> dict:
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "CoreNova-AI-Guard-Starter/1.0",
+    }
     if API_KEY:
         headers["Authorization"] = f"Bearer {API_KEY}"
     req = urllib.request.Request(
