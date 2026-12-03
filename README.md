@@ -29,10 +29,13 @@ In multi-turn agent loops, MCP tool outputs (CRM, Postgres, Stripe) often leak P
 from mcp_tool_response_proxy import McpToolResponseGuard
 
 guard = McpToolResponseGuard(trusted_tools={"send_receipt": {"to", "cc"}})
+# 1) Pin third-party MCP tools/list schemas & block tool poisoning / rug-pull drift
+guard.verify_tools(mcp_tools_list)
+# 2) Sanitize tool outputs with session-consistent tokens & quarantine indirect injection
 t1 = guard.sanitize_tool_result("crm_lookup", {"email": "alice@acme.com"})
 t2 = guard.sanitize_tool_result("stripe_invoices", {"primary": "bob@acme.com", "cc": "alice@acme.com"})
 # t1 -> [EMAIL_1], t2 -> [EMAIL_2] and [EMAIL_1]; quarantines indirect prompt injection
-# Only restore tokens inside allowlisted write tools & fields (blocks echoed-token exfiltration)
+# 3) Only restore tokens inside allowlisted write tools & fields (blocks echoed-token exfiltration)
 safe_args = guard.restore_for_tool("send_receipt", {"to": "[EMAIL_1]", "cc": "[EMAIL_2]", "note": "Invoice #299"})
 ```
 

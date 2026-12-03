@@ -33,6 +33,10 @@ class UntrustedToolRestoreError(RuntimeError):
     """Raised when pseudonym restoration is attempted for an untrusted tool or argument field."""
 
 
+class ToolPoisoningBlockedError(RuntimeError):
+    """Raised when MCP tools/list inspection detects tool poisoning or rug-pull schema drift."""
+
+
 def _normalize_trusted_tools(
     trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None,
 ) -> dict[str, frozenset[str] | None] | None:
@@ -61,9 +65,11 @@ class McpToolResponseGuard:
         block_threshold: int = 60,
         trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None = None,
         on_untrusted_restore: str = "raise",
+        pinned_tool_hashes: Mapping[str, str] | None = None,
         timeout_seconds: float = 5.0,
         redact_fn: Callable[[str], dict[str, Any]] | None = None,
         inspect_fn: Callable[[str], dict[str, Any]] | None = None,
+        inspect_tools_fn: Callable[[list[dict[str, Any]], dict[str, str] | None], dict[str, Any]] | None = None,
     ) -> None:
         if on_injection not in {"quarantine", "flag", "raise"}:
             raise ValueError("on_injection must be 'quarantine', 'flag', or 'raise'")
@@ -79,6 +85,12 @@ class McpToolResponseGuard:
         self.timeout_seconds = timeout_seconds
         self._redact_fn = redact_fn or self._http_redact
         self._inspect_fn = inspect_fn or self._http_inspect
+        self._inspect_tools_fn = inspect_tools_fn or self._http_inspect_tools
+        self._pinned_tool_hashes: dict[str, str] = (
+            {str(k): str(v).lower() for k, v in pinned_tool_hashes.items()}
+            if pinned_tool_hashes
+            else {}
+        )
 
         self._value_to_token: dict[tuple[str, str], str] = {}
         self._token_to_value: dict[str, str] = {}
@@ -88,6 +100,7 @@ class McpToolResponseGuard:
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "CoreNova-MCP-Proxy/1.0",
+            "Connection": "close",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -111,6 +124,43 @@ class McpToolResponseGuard:
             "/v1/inspect",
             {"text": text, "block_threshold": self.block_threshold},
         )
+
+    def _http_inspect_tools(
+        self,
+        tools: list[dict[str, Any]],
+        pinned_hashes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"tools": tools, "block_threshold": self.block_threshold}
+        if pinned_hashes:
+            payload["pinned_hashes"] = pinned_hashes
+        return self._post_json("/v1/inspect-tools", payload)
+
+    def export_pinned_hashes(self) -> dict[str, str]:
+        """Return a copy of currently pinned tool SHA-256 hashes for persistence across restarts."""
+        return dict(self._pinned_tool_hashes)
+
+    def verify_tools(
+        self,
+        tools: list[dict[str, Any]],
+        *,
+        pin_on_first_seen: bool = True,
+        on_violation: str = "raise",
+    ) -> dict[str, Any]:
+        """Inspect MCP tools/list schemas for tool poisoning and verify SHA-256 manifest pins against rug-pull drift."""
+        if on_violation not in {"raise", "return"}:
+            raise ValueError("on_violation must be 'raise' or 'return'")
+        res = self._inspect_tools_fn(tools, self._pinned_tool_hashes or None)
+        action = res.get("action", "allow")
+        if action == "block" and on_violation == "raise":
+            rules = ",".join(f.get("rule_id", "TOOL_POISONING") for f in res.get("findings", []))
+            raise ToolPoisoningBlockedError(
+                f"Blocked MCP tools/list ({rules}, score={res.get('risk_score', 0)})"
+            )
+        if action == "allow" and pin_on_first_seen and not self._pinned_tool_hashes:
+            self._pinned_tool_hashes = {
+                str(k): str(v).lower() for k, v in (res.get("tool_hashes") or {}).items()
+            }
+        return res
 
     @staticmethod
     def _entity_type_from_token(token: str) -> str:
