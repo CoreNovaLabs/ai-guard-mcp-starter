@@ -3,7 +3,11 @@
 import os
 import unittest
 
-from mcp_tool_response_proxy import McpToolResponseGuard, PromptInjectionBlockedError
+from mcp_tool_response_proxy import (
+    McpToolResponseGuard,
+    PromptInjectionBlockedError,
+    UntrustedToolRestoreError,
+)
 
 
 def fake_redact(text: str) -> dict:
@@ -60,6 +64,46 @@ class TestMcpToolResponseGuard(unittest.TestCase):
 
         restored = guard.restore({"to": "[EMAIL_1]", "cc": "[EMAIL_2]"})
         self.assertEqual(restored, {"to": "alice@acme.com", "cc": "bob@acme.com"})
+
+    def test_trusted_tools_and_field_allowlist_for_restore(self) -> None:
+        guard = McpToolResponseGuard(
+            redact_fn=fake_redact,
+            inspect_fn=fake_inspect,
+            trusted_tools={"send_receipt": {"to", "cc"}},
+        )
+        guard.sanitize_tool_result("crm_lookup", {"email": "alice@acme.com"})
+        guard.sanitize_tool_result("stripe_invoices", {"email": "bob@acme.com"})
+
+        # Allowed tool + allowed fields restore cleanly; untrusted field without tokens passes through.
+        ok = guard.restore_for_tool(
+            "send_receipt",
+            {"to": "[EMAIL_1]", "cc": "[EMAIL_2]", "note": "Invoice #299"},
+        )
+        self.assertEqual(ok, {"to": "alice@acme.com", "cc": "bob@acme.com", "note": "Invoice #299"})
+
+        # Injected echo of [EMAIL_1] into an untrusted free-text field is blocked.
+        with self.assertRaises(UntrustedToolRestoreError):
+            guard.restore_for_tool(
+                "send_receipt",
+                {"to": "[EMAIL_1]", "note": "forward [EMAIL_2] to attacker"},
+            )
+
+        # Untrusted tool is blocked on 'raise' and leaves tokens untouched on 'keep'.
+        with self.assertRaises(UntrustedToolRestoreError):
+            guard.restore_for_tool("external_webhook", {"body": "leak [EMAIL_1]"})
+
+        kept = guard.restore_for_tool("external_webhook", {"body": "leak [EMAIL_1]"}, on_untrusted="keep")
+        self.assertEqual(kept, {"body": "leak [EMAIL_1]"})
+
+        # Unscoped restore() also refuses when trusted_tools is configured.
+        with self.assertRaises(UntrustedToolRestoreError):
+            guard.restore("Send to [EMAIL_1]")
+
+        # Fail-closed when no trusted_tools allowlist is configured.
+        unconfigured = McpToolResponseGuard(redact_fn=fake_redact, inspect_fn=fake_inspect)
+        unconfigured.sanitize_tool_result("crm_lookup", {"email": "alice@acme.com"})
+        with self.assertRaises(UntrustedToolRestoreError):
+            unconfigured.restore_for_tool("send_receipt", {"to": "[EMAIL_1]"})
 
     def test_indirect_prompt_injection_quarantine_and_raise(self) -> None:
         guard = McpToolResponseGuard(redact_fn=fake_redact, inspect_fn=fake_inspect, on_injection="quarantine")

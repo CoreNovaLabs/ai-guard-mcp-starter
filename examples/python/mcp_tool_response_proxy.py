@@ -15,6 +15,7 @@ Solves the Agent PII dilemma:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 import json
 import os
 import re
@@ -28,6 +29,25 @@ class PromptInjectionBlockedError(RuntimeError):
     """Raised when an untrusted tool response exceeds the injection threshold and on_injection='raise'."""
 
 
+class UntrustedToolRestoreError(RuntimeError):
+    """Raised when pseudonym restoration is attempted for an untrusted tool or argument field."""
+
+
+def _normalize_trusted_tools(
+    trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None,
+) -> dict[str, frozenset[str] | None] | None:
+    if trusted_tools is None:
+        return None
+    if isinstance(trusted_tools, (str, bytes)):
+        raise TypeError("trusted_tools must be a collection or mapping of tool names, not a string")
+    if isinstance(trusted_tools, Mapping):
+        return {
+            str(tool): None if fields is None else frozenset(str(f) for f in fields)
+            for tool, fields in trusted_tools.items()
+        }
+    return {str(tool): None for tool in trusted_tools}
+
+
 class McpToolResponseGuard:
     """Zero-dependency session proxy for sanitizing MCP tool outputs and restoring tokens locally."""
 
@@ -39,17 +59,23 @@ class McpToolResponseGuard:
         inspect_untrusted: bool = True,
         on_injection: str = "quarantine",
         block_threshold: int = 60,
+        trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None = None,
+        on_untrusted_restore: str = "raise",
         timeout_seconds: float = 5.0,
         redact_fn: Callable[[str], dict[str, Any]] | None = None,
         inspect_fn: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
         if on_injection not in {"quarantine", "flag", "raise"}:
             raise ValueError("on_injection must be 'quarantine', 'flag', or 'raise'")
+        if on_untrusted_restore not in {"raise", "keep"}:
+            raise ValueError("on_untrusted_restore must be 'raise' or 'keep'")
         self.api_key = api_key if api_key is not None else os.getenv("CORENOVA_API_KEY", "")
         self.base_url = base_url.rstrip("/")
         self.inspect_untrusted = inspect_untrusted
         self.on_injection = on_injection
         self.block_threshold = block_threshold
+        self.trusted_tools = _normalize_trusted_tools(trusted_tools)
+        self.on_untrusted_restore = on_untrusted_restore
         self.timeout_seconds = timeout_seconds
         self._redact_fn = redact_fn or self._http_redact
         self._inspect_fn = inspect_fn or self._http_inspect
@@ -187,22 +213,88 @@ class McpToolResponseGuard:
             "injection_findings": injection_findings,
         }
 
-    def restore(self, payload: Any) -> Any:
-        """Restore session tokens back to raw values locally before write-tool execution or final output."""
+    def _restore_unfiltered(self, payload: Any) -> Any:
         if not self._token_to_value:
             return payload
         if isinstance(payload, str):
             pattern = re.compile("|".join(re.escape(k) for k in sorted(self._token_to_value, key=len, reverse=True)))
             return pattern.sub(lambda m: self._token_to_value[m.group(0)], payload)
         if isinstance(payload, list):
-            return [self.restore(item) for item in payload]
+            return [self._restore_unfiltered(item) for item in payload]
         if isinstance(payload, dict):
-            return {k: self.restore(v) for k, v in payload.items()}
+            return {k: self._restore_unfiltered(v) for k, v in payload.items()}
         return payload
+
+    def _contains_session_token(self, payload: Any) -> bool:
+        if not self._token_to_value:
+            return False
+        if isinstance(payload, str):
+            return any(tok in payload for tok in self._token_to_value)
+        if isinstance(payload, list):
+            return any(self._contains_session_token(item) for item in payload)
+        if isinstance(payload, dict):
+            return any(self._contains_session_token(v) for v in payload.values())
+        return False
+
+    def restore_for_tool(
+        self,
+        tool_name: str,
+        arguments: Any,
+        *,
+        trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None = None,
+        on_untrusted: str | None = None,
+    ) -> Any:
+        """Restore session tokens only when targeting an allowlisted tool (and optionally allowlisted fields)."""
+        policy = self.on_untrusted_restore if on_untrusted is None else on_untrusted
+        if policy not in {"raise", "keep"}:
+            raise ValueError("on_untrusted must be 'raise' or 'keep'")
+
+        allowlist = _normalize_trusted_tools(trusted_tools) if trusted_tools is not None else self.trusted_tools
+        if allowlist is None or tool_name not in allowlist:
+            if policy == "raise" and self._contains_session_token(arguments):
+                raise UntrustedToolRestoreError(
+                    f"Refusing to restore PII tokens for untrusted tool '{tool_name}'"
+                )
+            return arguments
+
+        allowed_fields = allowlist[tool_name]
+        if allowed_fields is None:
+            return self._restore_unfiltered(arguments)
+
+        if not isinstance(arguments, dict):
+            if policy == "raise" and self._contains_session_token(arguments):
+                raise UntrustedToolRestoreError(
+                    f"Tool '{tool_name}' restricts restoration to fields {sorted(allowed_fields)}, got {type(arguments).__name__}"
+                )
+            return arguments
+
+        out: dict[str, Any] = {}
+        for k, v in arguments.items():
+            if k in allowed_fields:
+                out[k] = self._restore_unfiltered(v)
+            elif policy == "raise" and self._contains_session_token(v):
+                raise UntrustedToolRestoreError(
+                    f"Refusing to restore PII token in untrusted field '{tool_name}.{k}'"
+                )
+            else:
+                out[k] = v
+        return out
+
+    def restore(self, payload: Any, *, tool_name: str | None = None) -> Any:
+        """Restore session tokens back to raw values locally before write-tool execution or final output."""
+        if tool_name is not None:
+            return self.restore_for_tool(tool_name, payload)
+        if self.trusted_tools is not None:
+            if self.on_untrusted_restore == "raise" and self._contains_session_token(payload):
+                raise UntrustedToolRestoreError(
+                    "tool_name is required when trusted_tools allowlist is configured"
+                )
+            return payload
+        return self._restore_unfiltered(payload)
 
 
 if __name__ == "__main__":
-    guard = McpToolResponseGuard()
+    guard = McpToolResponseGuard(trusted_tools={"send_receipt": {"to", "cc"}})
     turn_1 = guard.sanitize_tool_result(
         "crm_lookup",
         {"customer": "Alice", "email": "alice@acme.com", "note": "Primary billing contact"},
@@ -216,5 +308,5 @@ if __name__ == "__main__":
     )
     print("Turn 1 safe_result:", json.dumps(turn_1["safe_result"], indent=2))
     print("Turn 2 safe_result:", json.dumps(turn_2["safe_result"], indent=2))
-    llm_draft = "Send receipt for $299 to [EMAIL_1] and notify [EMAIL_2]."
-    print("Restored locally:", guard.restore(llm_draft))
+    safe_args = guard.restore_for_tool("send_receipt", {"to": "[EMAIL_1]", "cc": "[EMAIL_2]", "note": "Invoice #299"})
+    print("Restored for trusted tool:", safe_args)
