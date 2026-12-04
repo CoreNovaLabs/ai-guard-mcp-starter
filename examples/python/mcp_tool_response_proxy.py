@@ -39,16 +39,32 @@ class ToolPoisoningBlockedError(RuntimeError):
 
 def _normalize_trusted_tools(
     trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None,
+    *,
+    allow_unscoped_fields: bool = False,
 ) -> dict[str, frozenset[str] | None] | None:
     if trusted_tools is None:
         return None
     if isinstance(trusted_tools, (str, bytes)):
-        raise TypeError("trusted_tools must be a collection or mapping of tool names, not a string")
+        raise TypeError("trusted_tools must be a mapping of tool names to argument keys, not a string")
     if isinstance(trusted_tools, Mapping):
-        return {
-            str(tool): None if fields is None else frozenset(str(f) for f in fields)
-            for tool, fields in trusted_tools.items()
-        }
+        normalized: dict[str, frozenset[str] | None] = {}
+        for tool, fields in trusted_tools.items():
+            if fields is None:
+                if not allow_unscoped_fields:
+                    raise ValueError(
+                        f"Tool '{tool}' must specify an argument-key allowlist (pass allow_unscoped_fields=True to allow all fields)"
+                    )
+                normalized[str(tool)] = None
+            else:
+                if isinstance(fields, (str, bytes)):
+                    raise TypeError(f"Allowlisted fields for '{tool}' must be a collection of keys, not a string")
+                normalized[str(tool)] = frozenset(str(f) for f in fields)
+        return normalized
+    if not allow_unscoped_fields:
+        raise ValueError(
+            "trusted_tools requires per-argument-key allowlists by default (e.g. {'send_receipt': {'to', 'cc'}}); "
+            "pass allow_unscoped_fields=True to allow whole-tool restoration"
+        )
     return {str(tool): None for tool in trusted_tools}
 
 
@@ -64,6 +80,7 @@ class McpToolResponseGuard:
         on_injection: str = "quarantine",
         block_threshold: int = 60,
         trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None = None,
+        allow_unscoped_fields: bool = False,
         on_untrusted_restore: str = "raise",
         pinned_tool_hashes: Mapping[str, str] | None = None,
         timeout_seconds: float = 5.0,
@@ -80,7 +97,11 @@ class McpToolResponseGuard:
         self.inspect_untrusted = inspect_untrusted
         self.on_injection = on_injection
         self.block_threshold = block_threshold
-        self.trusted_tools = _normalize_trusted_tools(trusted_tools)
+        self.allow_unscoped_fields = allow_unscoped_fields
+        self.trusted_tools = _normalize_trusted_tools(
+            trusted_tools,
+            allow_unscoped_fields=allow_unscoped_fields,
+        )
         self.on_untrusted_restore = on_untrusted_restore
         self.timeout_seconds = timeout_seconds
         self._redact_fn = redact_fn or self._http_redact
@@ -292,14 +313,20 @@ class McpToolResponseGuard:
         arguments: Any,
         *,
         trusted_tools: Mapping[str, Iterable[str] | None] | Iterable[str] | None = None,
+        allow_unscoped_fields: bool | None = None,
         on_untrusted: str | None = None,
     ) -> Any:
-        """Restore session tokens only when targeting an allowlisted tool (and optionally allowlisted fields)."""
+        """Restore session tokens only when targeting an allowlisted tool and argument fields."""
         policy = self.on_untrusted_restore if on_untrusted is None else on_untrusted
         if policy not in {"raise", "keep"}:
             raise ValueError("on_untrusted must be 'raise' or 'keep'")
 
-        allowlist = _normalize_trusted_tools(trusted_tools) if trusted_tools is not None else self.trusted_tools
+        unscoped = self.allow_unscoped_fields if allow_unscoped_fields is None else allow_unscoped_fields
+        allowlist = (
+            _normalize_trusted_tools(trusted_tools, allow_unscoped_fields=unscoped)
+            if trusted_tools is not None
+            else self.trusted_tools
+        )
         if allowlist is None or tool_name not in allowlist:
             if policy == "raise" and self._contains_session_token(arguments):
                 raise UntrustedToolRestoreError(
