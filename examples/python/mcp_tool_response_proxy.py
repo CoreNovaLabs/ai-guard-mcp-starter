@@ -17,10 +17,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 import json
+import logging
 import os
 import re
 import urllib.request
 from typing import Any, Callable
+
+logger = logging.getLogger("corenova.mcp_guard")
 
 DEFAULT_BASE_URL = os.getenv("CORENOVA_GUARD_BASE_URL", "https://guard.corenovacloud.com").rstrip("/")
 
@@ -54,6 +57,10 @@ def _normalize_trusted_tools(
                     raise ValueError(
                         f"Tool '{tool}' must specify an argument-key allowlist (pass allow_unscoped_fields=True to allow all fields)"
                     )
+                logger.warning(
+                    "allow_unscoped_fields=True enabled for tool '%s'; all argument fields are eligible for PII restoration",
+                    tool,
+                )
                 normalized[str(tool)] = None
             else:
                 if isinstance(fields, (str, bytes)):
@@ -65,7 +72,12 @@ def _normalize_trusted_tools(
             "trusted_tools requires per-argument-key allowlists by default (e.g. {'send_receipt': {'to', 'cc'}}); "
             "pass allow_unscoped_fields=True to allow whole-tool restoration"
         )
-    return {str(tool): None for tool in trusted_tools}
+    tools_list = [str(tool) for tool in trusted_tools]
+    logger.warning(
+        "allow_unscoped_fields=True enabled for tools %s; all argument fields are eligible for PII restoration",
+        tools_list,
+    )
+    return {tool: None for tool in tools_list}
 
 
 class McpToolResponseGuard:
@@ -336,6 +348,11 @@ class McpToolResponseGuard:
 
         allowed_fields = allowlist[tool_name]
         if allowed_fields is None:
+            if self._contains_session_token(arguments):
+                logger.warning(
+                    "Restoring PII tokens for tool '%s' without per-argument-key allowlist (allow_unscoped_fields=True)",
+                    tool_name,
+                )
             return self._restore_unfiltered(arguments)
 
         if not isinstance(arguments, dict):

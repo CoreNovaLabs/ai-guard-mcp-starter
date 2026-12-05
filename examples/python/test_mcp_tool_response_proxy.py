@@ -111,17 +111,21 @@ class TestMcpToolResponseGuard(unittest.TestCase):
             McpToolResponseGuard(trusted_tools=["send_receipt"])
         with self.assertRaises(ValueError):
             McpToolResponseGuard(trusted_tools={"send_receipt": None})
-        opt_in = McpToolResponseGuard(
-            redact_fn=fake_redact,
-            inspect_fn=fake_inspect,
-            trusted_tools={"send_receipt": None},
-            allow_unscoped_fields=True,
-        )
+        with self.assertLogs("corenova.mcp_guard", level="WARNING") as init_logs:
+            opt_in = McpToolResponseGuard(
+                redact_fn=fake_redact,
+                inspect_fn=fake_inspect,
+                trusted_tools={"send_receipt": None},
+                allow_unscoped_fields=True,
+            )
+        self.assertTrue(any("allow_unscoped_fields=True" in msg for msg in init_logs.output))
         opt_in.sanitize_tool_result("crm_lookup", {"email": "alice@acme.com"})
-        self.assertEqual(
-            opt_in.restore_for_tool("send_receipt", {"to": "[EMAIL_1]"}),
-            {"to": "alice@acme.com"},
-        )
+        with self.assertLogs("corenova.mcp_guard", level="WARNING") as restore_logs:
+            self.assertEqual(
+                opt_in.restore_for_tool("send_receipt", {"to": "[EMAIL_1]"}),
+                {"to": "alice@acme.com"},
+            )
+        self.assertTrue(any("allow_unscoped_fields=True" in msg for msg in restore_logs.output))
 
     def test_indirect_prompt_injection_quarantine_and_raise(self) -> None:
         guard = McpToolResponseGuard(redact_fn=fake_redact, inspect_fn=fake_inspect, on_injection="quarantine")
